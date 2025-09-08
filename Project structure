@@ -1,0 +1,186 @@
+Project overview
+- **Name**: `gaming-platform` (Spring Boot 3.x, Java 17, Maven)
+- **Purpose**: Manage gaming platforms and track visitor events, with persistence in MongoDB and caching/counters in Redis. Supports synchronous REST endpoints and an asynchronous Kafka flow.
+
+ Architecture
+- **Layers**
+  - **Controller**: `GamingPlatformController` exposes REST APIs.
+  - **Services**:
+    - `GamingPlatformService`: CRUD + Redis cache for `GamingPlatform`.
+    - `GamingPlatformVisitorService`: Validates visitor events, tracks counts (total, rejected, unique) in Redis.
+  - **Repository**: `GamingPlatformRepository` (Spring Data MongoDB).
+  - **Kafka**: `GamingPlatformProducer` (publishes events), `GamingPlatformConsumer` (consumes events and forwards to service).
+  - **Config**: `RedisConfig` sets up a `RedisTemplate` with JSON serialization.
+- **Data stores**
+  - **MongoDB**: Primary persistence for `GamingPlatform`.
+  - **Redis**: Caching of platforms, plus counters and sets for visitor metrics.
+- **Messaging**
+  - **Kafka**: Topic `gaming-platform-events` to process visitor events asynchronously.
+
+ Data model
+- `GamingPlatform` (MongoDB `gaming_platforms` collection)
+  - `gameId: String` (id, required)
+  - `name: String` (required, ≤100 chars)
+  - `isCash: Boolean` (required)
+  - `channels: List<String>` (required, ≥1)
+- `VisitorEvent`
+  - `visitorId: String` (required)
+  - `channelId: int` (≥1)
+  - `visitDate: LocalDate` (required, ISO date)
+  - `gameId: String` (required)
+
+ REST API
+Base path: `/api/platforms`
+
+- POST `/register`
+  - Body: `GamingPlatform`
+  - Validates `gameId`, `name`, `channels`. Currently returns a success message for an intended async flow; the direct save is handled by `GamingPlatformService.registerPlatform` but the controller’s current code shows the Kafka line commented out.
+  - Responses:
+    - 200: `{ "message": "Platform added through async flow." }`
+    - 400: `{ "error": "Invalid platform details provided." }`
+
+- GET `/{gameId}`
+  - Returns the platform JSON string.
+  - Lookup order: Redis cache → MongoDB (then cache).
+  - Responses:
+    - 200: `"{"gameId":"...","name":"...","isCash":...,"channels":[...]}"` (JSON string)
+    - 404 if not found
+    - 500 if serialization fails
+
+- PUT `/{gameId}`
+  - Body: JSON string for `GamingPlatform`
+  - Updates `name`, `isCash`, `channels`; re-caches in Redis.
+  - Responses:
+    - 200: updated `GamingPlatform` object
+    - 400: `{ "error": "..." }` for runtime validation errors or invalid JSON
+
+- DELETE `/{gameId}`
+  - Deletes from MongoDB and Redis.
+  - 200: `{ "message": "Gaming platform with ID ... deleted successfully." }`
+
+- POST `/upload-visitor`
+  - Body: JSON string for `VisitorEvent`
+  - Validates `gameId` and `channelId` against predefined sets; tracks counts in Redis.
+  - Responses:
+    - 200: `{ "message": "Visitor event processed successfully!" }`
+    - 400: `{ "error": "Invalid JSON payload." }`
+
+- GET `/visitor-count?date=yyyy-MM-dd`
+  - Returns `{ date, uniqueVisitors }` (Note: variable name says “visitor-count”; implementation returns unique visitors for this method. See also dedicated endpoints below.)
+
+- GET `/rejected-visitor-count?date=yyyy-MM-dd`
+  - Returns `{ date, rejectedVisitors }`
+
+- GET `/unique-visitor-count?date=yyyy-MM-dd`
+  - Returns `{ date, uniqueVisitors }`
+
+- GET `/successful-visitor-count?date=yyyy-MM-dd`
+  - Returns `{ date, successfulVisitors }` where successful = unique − rejected (floored at 0)
+
+- GET `/predefined-games`
+  - Returns map of predefined games: `{"1":"RummyCircle","2":"My11Circle","3":"Ludo"}`
+
+- GET `/predefined-channels`
+  - Returns map of predefined channels: `{1:"Desktop", 2:"Mobile", 3:"Native", 4:"iOS"}`
+
+ Visitor tracking logic
+- Validation:
+  - Game IDs must be in predefined set: `{"1","2","3"}`
+  - Channel IDs must be in predefined set: `{1,2,3,4}`
+  - Invalid events increment a “rejected” counter per date.
+- Redis keys:
+  - Unique visitors per day: `unique_visitors:yyyy-MM-dd` (Redis Set of `visitorId`)
+  - Total visitors per day: `visitor_count:yyyy-MM-dd` (String counter; incremented)
+  - Rejected visitors per day: `rejected_visitor_count:yyyy-MM-dd` (String counter)
+  - All keys expire in 30 days.
+- Counts:
+  - Unique: size of set at `unique_visitors:date`
+  - Rejected: value of `rejected_visitor_count:date`
+  - Successful: `max(unique - rejected, 0)`
+
+ Caching logic for platforms
+- Key: `platform:{gameId}`
+- Value: JSON string for `GamingPlatform`
+- TTL: 5 minutes
+- Reads: Try Redis first; if miss, query MongoDB, then cache.
+- Updates/deletes: Update or remove both MongoDB and Redis.
+
+ Kafka integration
+- Producer: `GamingPlatformProducer.sendGamingPlatformEvent(GamingPlatform)`
+  - Serializes platform as JSON and publishes to topic `gaming-platform-events`.
+  - Logs success/failure via `CompletableFuture`.
+- Consumer: `GamingPlatformConsumer.consumeGamingPlatformEvent`
+  - Listens on topic `gaming-platform-events`, group `gaming-platform-group`.
+  - Deserializes message as `VisitorEvent` and processes via `GamingPlatformVisitorService.processVisitorEvent`.
+  - Note: The producer sends `GamingPlatform` while the consumer expects `VisitorEvent`. In the controller, the send call is commented out. If enabling Kafka, align message types or define distinct topics.
+
+ Configuration
+`src/main/resources/application.properties`
+- MongoDB: `spring.data.mongodb.uri=mongodb://localhost:27017/gamingPlatformDB`
+- Redis: `spring.redis.host=localhost`, `spring.redis.port=6379`
+- Kafka: `spring.kafka.bootstrap-servers=localhost:9092`
+- Server: `server.port=8090`
+
+`RedisConfig`
+- Defines `RedisTemplate<String, GamingPlatform>` with `GenericJackson2JsonRedisSerializer` and proper `ObjectMapper` including `JavaTimeModule`.
+
+ Dependencies (high-level)
+- Spring Boot: Web, Validation, Data MongoDB, Data Redis, Kafka
+- Jackson: Core/databind/annotations
+- MapStruct (present but not actively used in the code shown)
+- Lombok (present but not used in these classes)
+
+ How to run locally
+1. Start dependencies:
+   - MongoDB on `localhost:27017`, database `gamingPlatformDB`
+   - Redis on `localhost:6379`
+   - Kafka broker on `localhost:9092` if using Kafka endpoints/flows
+2. Build and run:
+   - Maven build: `mvn clean package`
+   - Run app: `mvn spring-boot:run` (server on `http://localhost:8090`)
+
+ Example requests
+- Register platform (sync path in service; controller’s async note is present):
+bash
+curl -X POST http://localhost:8090/api/platforms/register \
+  -H "Content-Type: application/json" \
+  -d '{"gameId":"1","name":"RummyCircle","isCash":true,"channels":["Desktop","Mobile"]}'
+
+- Get platform:
+bash
+curl http://localhost:8090/api/platforms/1
+
+- Update platform:
+bash
+curl -X PUT http://localhost:8090/api/platforms/1 \
+  -H "Content-Type: application/json" \
+  -d '{"gameId":"1","name":"RummyCircle Updated","isCash":false,"channels":["Desktop"]}'
+
+- Upload visitor:
+bash
+curl -X POST http://localhost:8090/api/platforms/upload-visitor \
+  -H "Content-Type: application/json" \
+  -d '{"visitorId":"u123","channelId":2,"visitDate":"2025-09-08","gameId":"1"}'
+
+- Metrics:
+bash
+curl "http://localhost:8090/api/platforms/unique-visitor-count?date=2025-09-08"
+curl "http://localhost:8090/api/platforms/rejected-visitor-count?date=2025-09-08"
+curl "http://localhost:8090/api/platforms/successful-visitor-count?date=2025-09-08"
+
+
+ Error handling and validation
+- Bean validation annotations on models enforce presence and basic constraints.
+- Controllers return structured error messages for bad input and serialization issues.
+- Services log failures and protect against null Redis results.
+- Visitor processing rejects unknown `gameId` or `channelId` and logs warnings.
+
+ Notes, limitations, and follow-ups
+- The controller `registerPlatform` currently doesn’t call `GamingPlatformService.registerPlatform` nor Kafka producer (line is commented). Decide between:
+  - Synchronous create (call service.save + cache), or
+  - Asynchronous create (publish to Kafka and have a dedicated consumer to persist).
+- Kafka types mismatch: Producer serializes `GamingPlatform`, consumer expects `VisitorEvent`. Align message schema and topic usage.
+- MapStruct and Lombok dependencies are present but not utilized in the provided classes; consider removing or integrating.
+- Redis template bean is typed `RedisTemplate<String, GamingPlatform>`, but services use `RedisTemplate<String, String>` for counters and sets. If using multiple templates, define additional beans or use `StringRedisTemplate` for metrics to avoid confusion.
+
+If you want this as a Word document, I can generate a `.docx` with this structure and save it into your project directory.
