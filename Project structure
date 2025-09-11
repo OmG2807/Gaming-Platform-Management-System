@@ -1,21 +1,21 @@
 Project overview
-- **Name**: `gaming-platform` (Spring Boot 3.x, Java 17, Maven)
-- **Purpose**: Manage gaming platforms and track visitor events, with persistence in MongoDB and caching/counters in Redis. Supports synchronous REST endpoints and an asynchronous Kafka flow.
+- Name: `gaming-platform` (Spring Boot 3.x, Java 17, Maven)
+- Purpose: Manage gaming platforms and track visitor events, with persistence in MongoDB and caching/counters in Redis. Supports synchronous REST endpoints and an asynchronous Kafka flow.
 
  Architecture
-- **Layers**
-  - **Controller**: `GamingPlatformController` exposes REST APIs.
-  - **Services**:
+- Layers
+  - Controller: `GamingPlatformController` exposes REST APIs.
+  - Services:
     - `GamingPlatformService`: CRUD + Redis cache for `GamingPlatform`.
     - `GamingPlatformVisitorService`: Validates visitor events, tracks counts (total, rejected, unique) in Redis.
-  - **Repository**: `GamingPlatformRepository` (Spring Data MongoDB).
-  - **Kafka**: `GamingPlatformProducer` (publishes events), `GamingPlatformConsumer` (consumes events and forwards to service).
-  - **Config**: `RedisConfig` sets up a `RedisTemplate` with JSON serialization.
-- **Data stores**
-  - **MongoDB**: Primary persistence for `GamingPlatform`.
-  - **Redis**: Caching of platforms, plus counters and sets for visitor metrics.
-- **Messaging**
-  - **Kafka**: Topic `gaming-platform-events` to process visitor events asynchronously.
+  - Repository: `GamingPlatformRepository` (Spring Data MongoDB).
+  - Kafka: `GamingPlatformProducer` (publishes events), `GamingPlatformConsumer` (consumes events and forwards to service).
+  - Config: `RedisConfig` sets up a `RedisTemplate` with JSON serialization.
+- Data stores
+  - MongoDB: Primary persistence for `GamingPlatform`.
+  - Redis: Caching of platforms, plus counters and sets for visitor metrics.
+- Messaging
+  - Kafka: Topic `gaming-platform-events` to process visitor events asynchronously.
 
  Data model
 - `GamingPlatform` (MongoDB `gaming_platforms` collection)
